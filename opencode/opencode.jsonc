@@ -4,9 +4,12 @@
   "model": "openrouter/auto",
   "permissions": [
     // Ported from ~/.claude/settings.json. Last matching rule wins.
-    { "action": "shell", "resource": "git push --force *", "effect": "deny" },
-    { "action": "shell", "resource": "git push -f *", "effect": "deny" },
-    { "action": "shell", "resource": "git push --force-with-lease *", "effect": "deny" }
+    // Cover force flags both before and after the remote/refspec.
+    { "action": "shell", "resource": "git push --force*", "effect": "deny" },
+    { "action": "shell", "resource": "git push * --force*", "effect": "deny" },
+    { "action": "shell", "resource": "git push -f*", "effect": "deny" },
+    { "action": "shell", "resource": "git push * -f*", "effect": "deny" },
+    { "action": "shell", "resource": "git push * +*", "effect": "deny" }
   ],
   "mcp": {
     "servers": {

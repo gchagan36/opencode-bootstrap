@@ -65,13 +65,25 @@ install_file() {
         cp "$dest" "${dest}.backup.${STAMP}"
         echo "backed up ${dest} -> ${dest}.backup.${STAMP}"
     fi
+    # Replace symlinks rather than writing through them into a dotfiles checkout.
+    rm -f "$dest"
     cp "$src" "$dest"
     echo "installed ${dest}"
 }
 
+report_opencode_version() {
+    local version
+    if version="$(opencode --version 2>&1)"; then
+        echo "opencode CLI: ${version}"
+    else
+        echo "ERROR: opencode --version failed: ${version}" >&2
+        return 1
+    fi
+}
+
 ensure_opencode_cli() {
     if command -v opencode >/dev/null 2>&1; then
-        echo "opencode CLI: $(opencode --version 2>/dev/null || echo present)"
+        report_opencode_version
         return 0
     fi
     echo "opencode CLI not found; installing from ${OPENCODE_INSTALL_URL}..."
@@ -86,13 +98,17 @@ ensure_opencode_cli() {
         echo "Add ${HOME}/.opencode/bin to PATH and re-run." >&2
         exit 1
     fi
-    echo "opencode CLI: $(opencode --version 2>/dev/null || echo present)"
+    report_opencode_version
 }
 
 ensure_prompt_library() {
     if [[ -d "${PROMPT_LIBRARY_DIR}" ]]; then
-        echo "reusing ${PROMPT_LIBRARY_DIR}"
-        return 0
+        if [[ -f "${PROMPT_LIBRARY_DIR}/install.sh" ]]; then
+            echo "reusing ${PROMPT_LIBRARY_DIR}"
+            return 0
+        fi
+        echo "ERROR: ${PROMPT_LIBRARY_DIR} exists but has no install.sh; refusing to reuse it." >&2
+        return 1
     fi
     if [[ $DRY_RUN == 1 ]]; then
         echo "would clone ${PROMPT_LIBRARY_REPO} -> ${PROMPT_LIBRARY_DIR}"
@@ -108,8 +124,8 @@ install_prompt_library() {
         return 0
     fi
     if [[ ! -f "${PROMPT_LIBRARY_DIR}/install.sh" ]]; then
-        echo "WARNING: ${PROMPT_LIBRARY_DIR}/install.sh not found; skipping prompt-library install" >&2
-        return 0
+        echo "ERROR: ${PROMPT_LIBRARY_DIR}/install.sh not found; prompt-library install incomplete." >&2
+        return 1
     fi
     echo "installing prompt-library agents, commands, skills and plugin for OpenCode..."
     (cd "${PROMPT_LIBRARY_DIR}" && ./install.sh --all --tool opencode)
@@ -128,11 +144,14 @@ verify() {
     for ep in "/api/agent?directory=${REPO_DIR}" "/api/skill" "/api/command"; do
         if json="$(opencode api get "${ep}" 2>/dev/null)"; then
             if command -v jq >/dev/null 2>&1; then
-                n="$(printf '%s' "$json" | jq -r '.data | length' 2>/dev/null || true)"
+                if n="$(printf '%s' "$json" | jq -er 'if (.data | type) == "array" then (.data | length) else empty end' 2>/dev/null)"; then
+                    echo "  ${ep}: ${n} loaded"
+                else
+                    echo "  ${ep}: invalid JSON response" >&2
+                fi
             else
-                n=""
+                echo "  ${ep}: loaded"
             fi
-            echo "  ${ep}: ${n:-ok} loaded"
         else
             echo "  ${ep}: not reachable (is the OpenCode service running?)"
         fi

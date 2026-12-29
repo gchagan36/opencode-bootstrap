@@ -10,6 +10,9 @@ Standard OpenCode configuration for bootstrapping a new machine or resetting
 | `opencode/opencode.jsonc` | `~/.config/opencode/opencode.jsonc` | Default model, obsidian MCP server, force-push deny permissions |
 | `opencode/AGENTS.md` | `~/.config/opencode/AGENTS.md` | Global instructions (tool-neutral port of `claude-bootstrap/claude/CLAUDE.md`) |
 
+The obsidian MCP vault path in `opencode/opencode.jsonc` is machine-specific;
+edit it on another machine.
+
 The installer then ensures `~/development/prompt-library` exists (cloning it if
 missing, otherwise reusing the existing checkout as-is) and runs
 `./install.sh --all --tool opencode` there, which installs the library's agents,
@@ -38,8 +41,6 @@ to `PATH` for the rest of the run.
 - auth, sessions and state under `~/.local/share/opencode/` — machine-local
 - Agents, commands, skills, plugins — owned by `prompt-library` (installed by
   its own `install.sh --all --tool opencode`), not vendored here
-- The obsidian MCP vault path is machine-specific (commented in
-  `opencode/opencode.jsonc`)
 
 ## Global instructions and `AGENTS.md` drift
 

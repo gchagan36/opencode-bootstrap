@@ -66,11 +66,18 @@ make_sandbox() {
     SANDBOX="$(mktemp -d)"
     HOME_DIR="$SANDBOX/home"
     STUB_DIR="$SANDBOX/bin"
+    TOOLS_DIR="$SANDBOX/system-bin"
     LOG="$SANDBOX/calls.log"
     MARK="$SANDBOX/prompt-library-ran"
-    mkdir -p "$HOME_DIR" "$STUB_DIR" "$SANDBOX/repo/opencode"
+    mkdir -p "$HOME_DIR" "$STUB_DIR" "$TOOLS_DIR" "$SANDBOX/repo/opencode"
     cp "$REPO_SRC/install.sh" "$SANDBOX/repo/install.sh"
     cp "$REPO_SRC/opencode/opencode.jsonc" "$REPO_SRC/opencode/AGENTS.md" "$SANDBOX/repo/opencode/"
+    # Isolate the installer from host binaries (especially a real `opencode`).
+    local cmd path
+    for cmd in bash sh env dirname basename date cmp mkdir cp rm cat touch chmod grep find wc tr head tail mktemp jq; do
+        path="$(PATH="$BASE_PATH" command -v "$cmd" 2>/dev/null || true)"
+        [[ -n "$path" ]] && ln -s "$path" "$TOOLS_DIR/$cmd"
+    done
     : > "$LOG"
     export STUB_LOG="$LOG" STUB_MARK="$MARK"
     write_stubs
@@ -79,8 +86,11 @@ make_sandbox() {
 run_install() {
     rm -f "$MARK"
     ( export HOME="$HOME_DIR" XDG_CONFIG_HOME="$HOME_DIR/.config" \
-             PATH="$STUB_DIR:$BASE_PATH" \
+             PATH="$STUB_DIR:$TOOLS_DIR" \
              DEVELOPMENT_DIR="$HOME_DIR/development"; \
+      if [[ -n "${CUSTOM_PROMPT_LIBRARY_DIR:-}" ]]; then
+          export PROMPT_LIBRARY_DIR="$CUSTOM_PROMPT_LIBRARY_DIR"
+      fi; \
       cd "$SANDBOX/repo" && bash ./install.sh "$@" ) > "$SANDBOX/out.log" 2>&1
     local rc=$?
     OUT="$(cat "$SANDBOX/out.log")"
@@ -98,6 +108,8 @@ assert_contains "$LOG" "prompt-library --all --tool opencode" "prompt-library in
 assert_contains "$LOG" "git clone" "clones prompt-library when missing"
 assert_missing "$HOME_DIR/.config/opencode/service.json" "does not write service.json"
 assert_missing "$HOME_DIR/.local/share/opencode" "does not write OpenCode state"
+assert_contains "$SANDBOX/out.log" "verifying OpenCode configuration" "runs verification after install"
+assert_contains "$SANDBOX/out.log" "/api/agent" "verify queries the agent API"
 
 # --- 2. re-run is a no-op -----------------------------------------------------
 cp "$LOG" "$SANDBOX/calls-before.log"
@@ -130,12 +142,87 @@ if grep -q "would install" "$SANDBOX/out.log"; then pass "--dry-run reports woul
 
 # --- 5. missing CLI triggers the official installer ---------------------------
 make_sandbox
-rm -f "$STUB_DIR/opencode"            # image a fresh machine: no opencode on PATH
+rm -f "$STUB_DIR/opencode"            # imagine a fresh machine: no opencode on PATH
 run_install; rc=$?
 assert_eq 0 "$rc" "missing-CLI install exits 0"
 assert_contains "$LOG" "curl -fsSL" "runs the OpenCode installer when CLI is missing"
 assert_file "$HOME_DIR/.config/opencode/opencode.jsonc" "still installs config after CLI install"
 if [[ -x "$HOME_DIR/.opencode/bin/opencode" ]]; then pass "CLI installed under ~/.opencode/bin"; else fail "CLI installed under ~/.opencode/bin"; fi
+
+# --- 6. CLI help and invalid options ------------------------------------------
+make_sandbox
+run_install --help; rc=$?
+assert_eq 0 "$rc" "--help exits 0"
+assert_contains "$SANDBOX/out.log" "Usage:" "--help prints usage"
+run_install --bogus; rc=$?
+if [[ $rc -ne 0 ]]; then pass "unknown option exits non-zero"; else fail "unknown option exits non-zero"; fi
+assert_contains "$SANDBOX/out.log" "unknown option" "unknown option prints an error"
+
+# --- 7. invalid existing prompt-library directory -----------------------------
+make_sandbox
+mkdir -p "$HOME_DIR/development/prompt-library"
+run_install; rc=$?
+if [[ $rc -ne 0 ]]; then pass "invalid prompt-library directory exits non-zero"; else fail "invalid prompt-library directory exits non-zero"; fi
+assert_contains "$SANDBOX/out.log" "has no install.sh" "invalid prompt-library directory reports an error"
+
+# --- 8. prompt-library installer failure propagates ---------------------------
+make_sandbox
+mkdir -p "$HOME_DIR/development/prompt-library"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$HOME_DIR/development/prompt-library/install.sh"
+chmod +x "$HOME_DIR/development/prompt-library/install.sh"
+run_install; rc=$?
+if [[ $rc -ne 0 ]]; then pass "prompt-library installer failure propagates"; else fail "prompt-library installer failure propagates"; fi
+
+# --- 9. curl succeeds but CLI still missing on PATH ---------------------------
+make_sandbox
+rm -f "$STUB_DIR/opencode"
+cat > "$STUB_DIR/curl" <<'EOF'
+#!/usr/bin/env bash
+echo "curl $*" >> "$STUB_LOG"
+echo '#!/usr/bin/env bash'
+echo 'exit 0'
+EOF
+chmod +x "$STUB_DIR/curl"
+run_install; rc=$?
+if [[ $rc -ne 0 ]]; then pass "installer with no resulting CLI exits non-zero"; else fail "installer with no resulting CLI exits non-zero"; fi
+assert_contains "$SANDBOX/out.log" "not on PATH" "missing post-install CLI reports PATH error"
+
+# --- 10. malformed verify JSON is not reported as loaded ----------------------
+make_sandbox
+cat > "$STUB_DIR/jq" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+chmod +x "$STUB_DIR/jq"
+run_install; rc=$?
+assert_eq 0 "$rc" "malformed verify JSON still exits 0"
+assert_contains "$SANDBOX/out.log" "invalid JSON response" "malformed verify JSON is reported"
+
+# --- 11. PROMPT_LIBRARY_DIR override ------------------------------------------
+make_sandbox
+CUSTOM_PROMPT_LIBRARY_DIR="$HOME_DIR/custom-pl"
+run_install; rc=$?
+unset CUSTOM_PROMPT_LIBRARY_DIR
+assert_eq 0 "$rc" "custom PROMPT_LIBRARY_DIR exits 0"
+assert_file "$HOME_DIR/custom-pl/install.sh" "custom PROMPT_LIBRARY_DIR is cloned"
+
+# --- 12. backup of drifted file respects symlinks -----------------------------
+make_sandbox
+mkdir -p "$HOME_DIR/.config/opencode" "$SANDBOX/dotfiles"
+printf '{ "model": "dotfiles" }\n' > "$SANDBOX/dotfiles/opencode.jsonc"
+ln -s "$SANDBOX/dotfiles/opencode.jsonc" "$HOME_DIR/.config/opencode/opencode.jsonc"
+run_install; rc=$?
+assert_eq 0 "$rc" "symlinked config install exits 0"
+if [[ -L "$HOME_DIR/.config/opencode/opencode.jsonc" ]]; then
+    fail "symlinked config is replaced with a regular file"
+else
+    pass "symlinked config is replaced with a regular file"
+fi
+if grep -q dotfiles "$SANDBOX/dotfiles/opencode.jsonc"; then
+    pass "dotfiles source is left untouched"
+else
+    fail "dotfiles source is left untouched"
+fi
 
 echo
 echo "passed ${PASS}, failed ${FAIL}"
