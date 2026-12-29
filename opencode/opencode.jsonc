@@ -4,12 +4,12 @@
   "model": "openrouter/auto",
   "permissions": [
     // Ported from ~/.claude/settings.json. Last matching rule wins.
-    // Cover force flags both before and after the remote/refspec.
-    { "action": "shell", "resource": "git push --force*", "effect": "deny" },
-    { "action": "shell", "resource": "git push * --force*", "effect": "deny" },
-    { "action": "shell", "resource": "git push -f*", "effect": "deny" },
-    { "action": "shell", "resource": "git push * -f*", "effect": "deny" },
-    { "action": "shell", "resource": "git push * +*", "effect": "deny" }
+    // Best-effort shell-string matching (not a sandbox): leading wildcards
+    // cover `git -C repo push`, chained commands, and wrappers.
+    { "action": "shell", "resource": "*git*push*--force*", "effect": "deny" },
+    { "action": "shell", "resource": "*git*push*-f*", "effect": "deny" },
+    { "action": "shell", "resource": "*git*push*-uf*", "effect": "deny" },
+    { "action": "shell", "resource": "*git*push* +*", "effect": "deny" }
   ],
   "mcp": {
     "servers": {
@@ -18,7 +18,7 @@
         "command": [
           "npx",
           "-y",
-          "@bitbonsai/mcpvault@latest",
+          "@bitbonsai/mcpvault@0.20.0",
           // Exocortex vault path (machine-specific — edit on another machine).
           "/mnt/c/Users/gchag/Development/exocortex"
         ]

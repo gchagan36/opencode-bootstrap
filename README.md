@@ -7,7 +7,7 @@ Standard OpenCode configuration for bootstrapping a new machine or resetting
 
 | Repo file | Installs to | Purpose |
 |---|---|---|
-| `opencode/opencode.jsonc` | `~/.config/opencode/opencode.jsonc` | Default model, obsidian MCP server, force-push deny permissions |
+| `opencode/opencode.jsonc` | `~/.config/opencode/opencode.jsonc` | Default model, obsidian MCP server (pinned mcpvault), force-push deny permissions |
 | `opencode/AGENTS.md` | `~/.config/opencode/AGENTS.md` | Global instructions (tool-neutral port of `claude-bootstrap/claude/CLAUDE.md`) |
 
 The obsidian MCP vault path in `opencode/opencode.jsonc` is machine-specific;
@@ -17,8 +17,15 @@ The installer then ensures `~/development/prompt-library` exists (cloning
 release `v1.0.0` if missing, otherwise reusing the existing checkout as-is) and
 runs `./install.sh --all --tool opencode` there, which installs the library's
 agents, commands, skills and the `block-ai-attribution` plugin into
-`~/.config/opencode/`. Override the release with
-`PROMPT_LIBRARY_REF` or `--prompt-library-ref REF`.
+`~/.config/opencode/`. Override the release for a fresh clone with
+`PROMPT_LIBRARY_REF` or `--prompt-library-ref REF`; an existing checkout is
+never re-checked-out (a warning is printed if its tag differs from the
+requested ref).
+
+Other environment overrides: `XDG_CONFIG_HOME` (config base),
+`DEVELOPMENT_DIR` (parent of prompt-library), `PROMPT_LIBRARY_DIR` (checkout
+path), `PROMPT_LIBRARY_REPO` (git URL), and `OPENCODE_INSTALL_URL` (installer
+URL). Run `./install.sh --help` for the full list.
 
 ## Quickstart
 
@@ -32,9 +39,9 @@ Re-running is safe: any existing `opencode.jsonc` / `AGENTS.md` that differs is
 backed up with a timestamp suffix before being overwritten. Pass `--dry-run` to
 preview changes without touching anything.
 
-If the `opencode` CLI is missing, `install.sh` runs the official installer
-(`curl -fsSL https://opencode.ai/v2/install | bash`) and adds `~/.opencode/bin`
-to `PATH` for the rest of the run.
+If the `opencode` CLI is missing, `install.sh` downloads the official installer
+over HTTPS (`https://opencode.ai/v2/install`), runs it, and adds
+`~/.opencode/bin` to `PATH` for the rest of the run.
 
 ## Deliberately NOT tracked here
 
@@ -61,7 +68,10 @@ opencode api get /api/skill
 opencode api get /api/command
 ```
 
-`install.sh` runs these at the end and reports what loaded.
+`install.sh` runs these at the end and reports what loaded. Verification errors
+(unreachable API, invalid response, or missing `jq`) make the script exit
+non-zero. Plugin verification reads the log under `XDG_DATA_HOME` (or
+`~/.local/share`).
 
 ## Updating
 

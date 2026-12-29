@@ -6,6 +6,15 @@ REPO_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PASS=0
 FAIL=0
 BASE_PATH="/usr/local/bin:/usr/bin:/bin"
+SANDBOXES=()
+
+cleanup() {
+    local dir
+    for dir in "${SANDBOXES[@]}"; do
+        [[ -n "${dir}" ]] && rm -rf "${dir}"
+    done
+}
+trap cleanup EXIT
 
 pass() { PASS=$((PASS + 1)); echo "ok - $1"; }
 fail() { FAIL=$((FAIL + 1)); echo "not ok - $1"; }
@@ -13,14 +22,23 @@ fail() { FAIL=$((FAIL + 1)); echo "not ok - $1"; }
 assert_eq() { # expected actual message
     if [[ "$1" == "$2" ]]; then pass "$3"; else fail "$3 (expected [$1], got [$2])"; fi
 }
+assert_nonzero() { # rc message
+    if [[ "$1" -ne 0 ]]; then pass "$2"; else fail "$2 (rc=0)"; fi
+}
 assert_file() { # path message
     if [[ -f "$1" ]]; then pass "$2"; else fail "$2 (missing $1)"; fi
+}
+assert_executable() { # path message
+    if [[ -x "$1" ]]; then pass "$2"; else fail "$2 (not executable: $1)"; fi
 }
 assert_missing() { # path message
     if [[ ! -e "$1" ]]; then pass "$2"; else fail "$2 ($1 exists)"; fi
 }
 assert_contains() { # file pattern message
     if grep -q -- "$2" "$1" 2>/dev/null; then pass "$3"; else fail "$3 ($1 lacks '$2')"; fi
+}
+assert_not_contains() { # file pattern message
+    if grep -q -- "$2" "$1" 2>/dev/null; then fail "$3 ($1 contains '$2')"; else pass "$3"; fi
 }
 
 write_stubs() {
@@ -52,18 +70,36 @@ EOF
     cat > "$STUB_DIR/curl" <<'EOF'
 #!/usr/bin/env bash
 echo "curl $*" >> "$STUB_LOG"
-cat <<'INSTALL'
+out=""
+prev=""
+for arg in "$@"; do
+    if [[ "$prev" == "-o" ]]; then out="$arg"; fi
+    prev="$arg"
+done
+script="$(cat <<'INSTALL'
 #!/usr/bin/env bash
 mkdir -p "$HOME/.opencode/bin"
-printf '#!/usr/bin/env bash\necho "opencode(v2) $*" >> "$STUB_LOG"\nexit 0\n' > "$HOME/.opencode/bin/opencode"
+cat > "$HOME/.opencode/bin/opencode" <<'INNER'
+#!/usr/bin/env bash
+echo "opencode(v2) $*" >> "$STUB_LOG"
+if [[ "${1:-}" == "api" ]]; then echo '{"data":[]}'; fi
+exit 0
+INNER
 chmod +x "$HOME/.opencode/bin/opencode"
 INSTALL
+)"
+if [[ -n "$out" ]]; then
+    printf '%s\n' "$script" > "$out"
+else
+    printf '%s\n' "$script"
+fi
 EOF
     chmod +x "$STUB_DIR/opencode" "$STUB_DIR/git" "$STUB_DIR/curl"
 }
 
 make_sandbox() {
-    SANDBOX="$(mktemp -d)"
+    SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/opencode-bootstrap-test.XXXXXX")"
+    SANDBOXES+=("$SANDBOX")
     HOME_DIR="$SANDBOX/home"
     STUB_DIR="$SANDBOX/bin"
     TOOLS_DIR="$SANDBOX/system-bin"
@@ -74,9 +110,13 @@ make_sandbox() {
     cp "$REPO_SRC/opencode/opencode.jsonc" "$REPO_SRC/opencode/AGENTS.md" "$SANDBOX/repo/opencode/"
     # Isolate the installer from host binaries (especially a real `opencode`).
     local cmd path
-    for cmd in bash sh env dirname basename date cmp mkdir cp rm cat touch chmod grep find wc tr head tail mktemp jq; do
+    for cmd in bash sh env dirname basename date cmp mkdir cp rm mv cat touch chmod grep find wc tr head tail mktemp jq; do
         path="$(PATH="$BASE_PATH" command -v "$cmd" 2>/dev/null || true)"
-        [[ -n "$path" ]] && ln -s "$path" "$TOOLS_DIR/$cmd"
+        if [[ -z "$path" ]]; then
+            echo "ERROR: required test command not found on host: $cmd" >&2
+            exit 1
+        fi
+        ln -s "$path" "$TOOLS_DIR/$cmd"
     done
     : > "$LOG"
     export STUB_LOG="$LOG" STUB_MARK="$MARK"
@@ -85,16 +125,19 @@ make_sandbox() {
 
 run_install() {
     rm -f "$MARK"
+    : > "$LOG"
     ( export HOME="$HOME_DIR" XDG_CONFIG_HOME="$HOME_DIR/.config" \
+             XDG_DATA_HOME="$HOME_DIR/.local/share" \
              PATH="$STUB_DIR:$TOOLS_DIR" \
-             DEVELOPMENT_DIR="$HOME_DIR/development"; \
+             DEVELOPMENT_DIR="$HOME_DIR/development" \
+             PROMPT_LIBRARY_REPO="git@example.invalid:prompt-library.git" \
+             PROMPT_LIBRARY_REF="" OPENCODE_INSTALL_URL="https://example.invalid/install" \
+             PROMPT_LIBRARY_DIR="" ; \
       if [[ -n "${CUSTOM_PROMPT_LIBRARY_DIR:-}" ]]; then
           export PROMPT_LIBRARY_DIR="$CUSTOM_PROMPT_LIBRARY_DIR"
       fi; \
       cd "$SANDBOX/repo" && bash ./install.sh "$@" ) > "$SANDBOX/out.log" 2>&1
-    local rc=$?
-    OUT="$(cat "$SANDBOX/out.log")"
-    return $rc
+    return $?
 }
 
 # --- 1. fresh install ---------------------------------------------------------
@@ -107,18 +150,18 @@ assert_file "$MARK" "runs prompt-library installer"
 assert_contains "$LOG" "prompt-library --all --tool opencode" "prompt-library invoked with --all --tool opencode"
 assert_contains "$LOG" "git clone" "clones prompt-library when missing"
 assert_contains "$LOG" "git clone --branch v1.0.0 --single-branch" "clones the pinned prompt-library release"
+assert_contains "$SANDBOX/out.log" "opencode CLI:" "reports opencode CLI version"
 assert_missing "$HOME_DIR/.config/opencode/service.json" "does not write service.json"
 assert_missing "$HOME_DIR/.local/share/opencode" "does not write OpenCode state"
 assert_contains "$SANDBOX/out.log" "verifying OpenCode configuration" "runs verification after install"
 assert_contains "$SANDBOX/out.log" "/api/agent" "verify queries the agent API"
 
 # --- 2. re-run is a no-op -----------------------------------------------------
-cp "$LOG" "$SANDBOX/calls-before.log"
 run_install; rc=$?
 assert_eq 0 "$rc" "re-run exits 0"
 backups="$(find "$HOME_DIR/.config/opencode" -name '*.backup.*' | wc -l | tr -d ' ')"
 assert_eq 0 "$backups" "re-run leaves no backup files"
-assert_eq "$(grep -c 'git clone' "$LOG")" "$(grep -c 'git clone' "$SANDBOX/calls-before.log")" "re-run does not re-clone prompt-library"
+assert_not_contains "$LOG" "git clone" "re-run does not re-clone prompt-library"
 
 # --- 3. drifted file is backed up before overwrite ----------------------------
 printf '{ "model": "drifted" }\n' > "$HOME_DIR/.config/opencode/opencode.jsonc"
@@ -139,31 +182,34 @@ run_install --dry-run; rc=$?
 assert_eq 0 "$rc" "--dry-run exits 0"
 assert_missing "$HOME_DIR/.config/opencode/opencode.jsonc" "--dry-run does not write config"
 assert_missing "$HOME_DIR/development/prompt-library" "--dry-run does not clone prompt-library"
-if grep -q "would install" "$SANDBOX/out.log"; then pass "--dry-run reports would install"; else fail "--dry-run reports would install"; fi
+assert_contains "$SANDBOX/out.log" "would install" "--dry-run reports would install"
+assert_contains "$SANDBOX/out.log" "skipping verification (dry-run)" "--dry-run does not claim to verify"
 
 # --- 5. missing CLI triggers the official installer ---------------------------
 make_sandbox
 rm -f "$STUB_DIR/opencode"            # imagine a fresh machine: no opencode on PATH
 run_install; rc=$?
 assert_eq 0 "$rc" "missing-CLI install exits 0"
-assert_contains "$LOG" "curl -fsSL" "runs the OpenCode installer when CLI is missing"
+assert_contains "$LOG" "--proto =https" "downloads the OpenCode installer over HTTPS only"
+assert_contains "$LOG" "-fsSL" "downloads the OpenCode installer with curl"
 assert_file "$HOME_DIR/.config/opencode/opencode.jsonc" "still installs config after CLI install"
-if [[ -x "$HOME_DIR/.opencode/bin/opencode" ]]; then pass "CLI installed under ~/.opencode/bin"; else fail "CLI installed under ~/.opencode/bin"; fi
+assert_executable "$HOME_DIR/.opencode/bin/opencode" "CLI installed under ~/.opencode/bin"
 
 # --- 6. CLI help and invalid options ------------------------------------------
 make_sandbox
 run_install --help; rc=$?
 assert_eq 0 "$rc" "--help exits 0"
 assert_contains "$SANDBOX/out.log" "Usage:" "--help prints usage"
+assert_contains "$SANDBOX/out.log" "Environment:" "--help documents environment overrides"
 run_install --bogus; rc=$?
-if [[ $rc -ne 0 ]]; then pass "unknown option exits non-zero"; else fail "unknown option exits non-zero"; fi
+assert_nonzero "$rc" "unknown option exits non-zero"
 assert_contains "$SANDBOX/out.log" "unknown option" "unknown option prints an error"
 
 # --- 7. invalid existing prompt-library directory -----------------------------
 make_sandbox
 mkdir -p "$HOME_DIR/development/prompt-library"
 run_install; rc=$?
-if [[ $rc -ne 0 ]]; then pass "invalid prompt-library directory exits non-zero"; else fail "invalid prompt-library directory exits non-zero"; fi
+assert_nonzero "$rc" "invalid prompt-library directory exits non-zero"
 assert_contains "$SANDBOX/out.log" "has no install.sh" "invalid prompt-library directory reports an error"
 
 # --- 8. prompt-library installer failure propagates ---------------------------
@@ -172,7 +218,7 @@ mkdir -p "$HOME_DIR/development/prompt-library"
 printf '#!/usr/bin/env bash\nexit 1\n' > "$HOME_DIR/development/prompt-library/install.sh"
 chmod +x "$HOME_DIR/development/prompt-library/install.sh"
 run_install; rc=$?
-if [[ $rc -ne 0 ]]; then pass "prompt-library installer failure propagates"; else fail "prompt-library installer failure propagates"; fi
+assert_nonzero "$rc" "prompt-library installer failure propagates"
 
 # --- 9. curl succeeds but CLI still missing on PATH ---------------------------
 make_sandbox
@@ -180,15 +226,20 @@ rm -f "$STUB_DIR/opencode"
 cat > "$STUB_DIR/curl" <<'EOF'
 #!/usr/bin/env bash
 echo "curl $*" >> "$STUB_LOG"
-echo '#!/usr/bin/env bash'
-echo 'exit 0'
+out=""
+prev=""
+for arg in "$@"; do
+    if [[ "$prev" == "-o" ]]; then out="$arg"; fi
+    prev="$arg"
+done
+printf '#!/usr/bin/env bash\nexit 0\n' > "${out:-/dev/null}"
 EOF
 chmod +x "$STUB_DIR/curl"
 run_install; rc=$?
-if [[ $rc -ne 0 ]]; then pass "installer with no resulting CLI exits non-zero"; else fail "installer with no resulting CLI exits non-zero"; fi
+assert_nonzero "$rc" "installer with no resulting CLI exits non-zero"
 assert_contains "$SANDBOX/out.log" "not on PATH" "missing post-install CLI reports PATH error"
 
-# --- 10. malformed verify JSON is not reported as loaded ----------------------
+# --- 10. jq failure during verify is reported and fails the install ----------
 make_sandbox
 cat > "$STUB_DIR/jq" <<'EOF'
 #!/usr/bin/env bash
@@ -196,8 +247,9 @@ exit 1
 EOF
 chmod +x "$STUB_DIR/jq"
 run_install; rc=$?
-assert_eq 0 "$rc" "malformed verify JSON still exits 0"
+assert_nonzero "$rc" "jq failure during verify exits non-zero"
 assert_contains "$SANDBOX/out.log" "invalid JSON response" "malformed verify JSON is reported"
+assert_contains "$SANDBOX/out.log" "verification failed" "verify failure is reported in summary"
 
 # --- 11. PROMPT_LIBRARY_DIR override ------------------------------------------
 make_sandbox
@@ -207,13 +259,13 @@ unset CUSTOM_PROMPT_LIBRARY_DIR
 assert_eq 0 "$rc" "custom PROMPT_LIBRARY_DIR exits 0"
 assert_file "$HOME_DIR/custom-pl/install.sh" "custom PROMPT_LIBRARY_DIR is cloned"
 
-# --- 11b. custom prompt-library release ---------------------------------------
+# --- 12. custom prompt-library release ----------------------------------------
 make_sandbox
 run_install --prompt-library-ref v2.0.0; rc=$?
 assert_eq 0 "$rc" "custom prompt-library ref exits 0"
 assert_contains "$LOG" "git clone --branch v2.0.0 --single-branch" "clones the requested prompt-library release"
 
-# --- 12. backup of drifted file respects symlinks -----------------------------
+# --- 13. backup of drifted file respects symlinks -----------------------------
 make_sandbox
 mkdir -p "$HOME_DIR/.config/opencode" "$SANDBOX/dotfiles"
 printf '{ "model": "dotfiles" }\n' > "$SANDBOX/dotfiles/opencode.jsonc"
@@ -230,6 +282,104 @@ if grep -q dotfiles "$SANDBOX/dotfiles/opencode.jsonc"; then
 else
     fail "dotfiles source is left untouched"
 fi
+
+# --- 14. git clone failure propagates -----------------------------------------
+make_sandbox
+cat > "$STUB_DIR/git" <<'EOF'
+#!/usr/bin/env bash
+echo "git $*" >> "$STUB_LOG"
+if [[ "${1:-}" == "clone" ]]; then
+    echo "fatal: could not read from remote repository" >&2
+    exit 128
+fi
+exit 0
+EOF
+chmod +x "$STUB_DIR/git"
+run_install; rc=$?
+assert_nonzero "$rc" "git clone failure exits non-zero"
+assert_missing "$HOME_DIR/development/prompt-library" "failed clone leaves no prompt-library directory"
+
+# --- 15. --prompt-library-ref requires a non-option value ---------------------
+make_sandbox
+run_install --prompt-library-ref; rc=$?
+assert_nonzero "$rc" "missing --prompt-library-ref value exits non-zero"
+assert_contains "$SANDBOX/out.log" "requires a value" "missing ref value prints an error"
+run_install --prompt-library-ref ""; rc=$?
+assert_nonzero "$rc" "empty --prompt-library-ref value exits non-zero"
+run_install --prompt-library-ref --dry-run; rc=$?
+assert_nonzero "$rc" "--prompt-library-ref rejects a following flag"
+assert_contains "$SANDBOX/out.log" "requires a value" "rejected flag value prints an error"
+
+# --- 16. verify reports unreachable API as a failure --------------------------
+make_sandbox
+cat > "$STUB_DIR/opencode" <<'EOF'
+#!/usr/bin/env bash
+echo "opencode $*" >> "$STUB_LOG"
+if [[ "${1:-}" == "--version" ]]; then echo "opencode v2.6.7"; exit 0; fi
+if [[ "${1:-}" == "api" ]]; then echo "connection refused" >&2; exit 1; fi
+exit 0
+EOF
+chmod +x "$STUB_DIR/opencode"
+run_install; rc=$?
+assert_nonzero "$rc" "unreachable API fails verification"
+assert_contains "$SANDBOX/out.log" "not reachable" "unreachable API is reported"
+
+# --- 17. verify fails closed when jq is unavailable ---------------------------
+make_sandbox
+rm -f "$TOOLS_DIR/jq"
+run_install; rc=$?
+assert_nonzero "$rc" "verify without jq exits non-zero"
+assert_contains "$SANDBOX/out.log" "jq not found" "missing jq is reported"
+
+# --- 18. plugin check uses XDG_DATA_HOME and reports absence ------------------
+make_sandbox
+mkdir -p "$HOME_DIR/.local/share/opencode/log"
+printf 'loaded plugin block-ai-attribution\n' > "$HOME_DIR/.local/share/opencode/log/opencode.log"
+run_install; rc=$?
+assert_eq 0 "$rc" "install with plugin log exits 0"
+assert_contains "$SANDBOX/out.log" "plugin block-ai-attribution: loaded" "plugin load is detected from the log"
+make_sandbox
+run_install; rc=$?
+assert_eq 0 "$rc" "install without plugin log exits 0"
+assert_contains "$SANDBOX/out.log" "plugin block-ai-attribution: not confirmed" "missing plugin log is reported"
+
+# --- 19. dry-run covers drift, existing prompt-library, and missing CLI -------
+make_sandbox
+mkdir -p "$HOME_DIR/.config/opencode" "$HOME_DIR/development/prompt-library"
+printf '{ "model": "drifted" }\n' > "$HOME_DIR/.config/opencode/opencode.jsonc"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$HOME_DIR/development/prompt-library/install.sh"
+chmod +x "$HOME_DIR/development/prompt-library/install.sh"
+rm -f "$STUB_DIR/opencode"
+run_install --dry-run; rc=$?
+assert_eq 0 "$rc" "complex --dry-run exits 0"
+assert_contains "$SANDBOX/out.log" "would back up" "--dry-run reports backup of drifted file"
+assert_contains "$SANDBOX/out.log" "would run: curl --proto" "--dry-run reports CLI installer"
+assert_contains "$SANDBOX/out.log" "would run: .*prompt-library/install.sh --all --tool opencode" "--dry-run reports prompt-library installer"
+assert_contains "$HOME_DIR/.config/opencode/opencode.jsonc" "drifted" "--dry-run leaves drifted config untouched"
+assert_missing "$HOME_DIR/.local/share/opencode" "--dry-run does not create state dir"
+
+# --- 20. missing git prerequisite is reported ---------------------------------
+make_sandbox
+rm -f "$STUB_DIR/git" "$TOOLS_DIR/git"
+run_install; rc=$?
+assert_nonzero "$rc" "missing git exits non-zero"
+assert_contains "$SANDBOX/out.log" "required command not found: git" "missing git is reported"
+
+# --- 21. existing prompt-library checkout warns on ref mismatch ---------------
+make_sandbox
+mkdir -p "$HOME_DIR/development/prompt-library"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$HOME_DIR/development/prompt-library/install.sh"
+chmod +x "$HOME_DIR/development/prompt-library/install.sh"
+cat > "$STUB_DIR/git" <<'EOF'
+#!/usr/bin/env bash
+echo "git $*" >> "$STUB_LOG"
+if [[ "${1:-}" == "-C" && "${3:-}" == "describe" ]]; then echo "v0.9.0"; exit 0; fi
+exit 0
+EOF
+chmod +x "$STUB_DIR/git"
+run_install --prompt-library-ref v2.0.0; rc=$?
+assert_eq 0 "$rc" "reused checkout with mismatched ref exits 0"
+assert_contains "$SANDBOX/out.log" "WARNING: existing checkout is at v0.9.0" "ref mismatch on reused checkout warns"
 
 echo
 echo "passed ${PASS}, failed ${FAIL}"
