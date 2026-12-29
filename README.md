@@ -13,10 +13,12 @@ Standard OpenCode configuration for bootstrapping a new machine or resetting
 The obsidian MCP vault path in `opencode/opencode.jsonc` is machine-specific;
 edit it on another machine.
 
-The installer then ensures `~/development/prompt-library` exists (cloning it if
-missing, otherwise reusing the existing checkout as-is) and runs
-`./install.sh --all --tool opencode` there, which installs the library's agents,
-commands, skills and the `block-ai-attribution` plugin into `~/.config/opencode/`.
+The installer then ensures `~/development/prompt-library` exists (cloning
+release `v1.0.0` if missing, otherwise reusing the existing checkout as-is) and
+runs `./install.sh --all --tool opencode` there, which installs the library's
+agents, commands, skills and the `block-ai-attribution` plugin into
+`~/.config/opencode/`. Override the release with
+`PROMPT_LIBRARY_REF` or `--prompt-library-ref REF`.
 
 ## Quickstart
 

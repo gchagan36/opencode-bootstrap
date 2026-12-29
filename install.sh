@@ -9,6 +9,7 @@ STAMP="$(date +%Y%m%d-%H%M%S)"
 DEVELOPMENT_DIR="${DEVELOPMENT_DIR:-${HOME}/development}"
 PROMPT_LIBRARY_REPO="${PROMPT_LIBRARY_REPO:-git@github.com:gchagan36/prompt-library.git}"
 PROMPT_LIBRARY_DIR="${PROMPT_LIBRARY_DIR:-${DEVELOPMENT_DIR}/prompt-library}"
+PROMPT_LIBRARY_REF="${PROMPT_LIBRARY_REF:-v1.0.0}"
 OPENCODE_INSTALL_URL="${OPENCODE_INSTALL_URL:-https://opencode.ai/v2/install}"
 DRY_RUN=0
 
@@ -20,12 +21,13 @@ Installs the OpenCode global config from this repo:
   ${REPO_DIR}/opencode/opencode.jsonc -> ${CONFIG_DIR}/opencode.jsonc
   ${REPO_DIR}/opencode/AGENTS.md      -> ${CONFIG_DIR}/AGENTS.md
 
-Then ensures ${PROMPT_LIBRARY_DIR} exists and runs its
-OpenCode installer (agents, commands, skills, plugins).
+Then ensures ${PROMPT_LIBRARY_DIR} exists at release ${PROMPT_LIBRARY_REF}
+and runs its OpenCode installer (agents, commands, skills, plugins).
 
 Options:
-  --dry-run   print what would change without changing anything
-  -h, --help  show this help
+  --prompt-library-ref REF  clone prompt-library at REF (default: ${PROMPT_LIBRARY_REF})
+  --dry-run                 print what would change without changing anything
+  -h, --help                show this help
 EOF
 }
 
@@ -33,6 +35,14 @@ parse_args() {
     while [[ $# -gt 0 ]]; do
         case $1 in
             --dry-run) DRY_RUN=1 ;;
+            --prompt-library-ref)
+                if [[ $# -lt 2 || -z "$2" ]]; then
+                    echo "ERROR: --prompt-library-ref requires a value" >&2
+                    exit 1
+                fi
+                PROMPT_LIBRARY_REF="$2"
+                shift
+                ;;
             -h|--help) usage; exit 0 ;;
             *) echo "unknown option: $1 (see --help)" >&2; exit 1 ;;
         esac
@@ -111,11 +121,12 @@ ensure_prompt_library() {
         return 1
     fi
     if [[ $DRY_RUN == 1 ]]; then
-        echo "would clone ${PROMPT_LIBRARY_REPO} -> ${PROMPT_LIBRARY_DIR}"
+        echo "would clone ${PROMPT_LIBRARY_REPO} (${PROMPT_LIBRARY_REF}) -> ${PROMPT_LIBRARY_DIR}"
         return 0
     fi
     mkdir -p "$(dirname "${PROMPT_LIBRARY_DIR}")"
-    git clone "${PROMPT_LIBRARY_REPO}" "${PROMPT_LIBRARY_DIR}"
+    git clone --branch "${PROMPT_LIBRARY_REF}" --single-branch \
+        "${PROMPT_LIBRARY_REPO}" "${PROMPT_LIBRARY_DIR}"
 }
 
 install_prompt_library() {

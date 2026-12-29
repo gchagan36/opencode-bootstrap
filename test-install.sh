@@ -38,7 +38,7 @@ EOF
 #!/usr/bin/env bash
 echo "git $*" >> "$STUB_LOG"
 if [[ "${1:-}" == "clone" ]]; then
-    dest="${3:?}"
+    dest="${!#}"
     mkdir -p "$dest"
     cat > "$dest/install.sh" <<'INNER'
 #!/usr/bin/env bash
@@ -106,6 +106,7 @@ assert_file "$HOME_DIR/.config/opencode/AGENTS.md" "installs AGENTS.md"
 assert_file "$MARK" "runs prompt-library installer"
 assert_contains "$LOG" "prompt-library --all --tool opencode" "prompt-library invoked with --all --tool opencode"
 assert_contains "$LOG" "git clone" "clones prompt-library when missing"
+assert_contains "$LOG" "git clone --branch v1.0.0 --single-branch" "clones the pinned prompt-library release"
 assert_missing "$HOME_DIR/.config/opencode/service.json" "does not write service.json"
 assert_missing "$HOME_DIR/.local/share/opencode" "does not write OpenCode state"
 assert_contains "$SANDBOX/out.log" "verifying OpenCode configuration" "runs verification after install"
@@ -205,6 +206,12 @@ run_install; rc=$?
 unset CUSTOM_PROMPT_LIBRARY_DIR
 assert_eq 0 "$rc" "custom PROMPT_LIBRARY_DIR exits 0"
 assert_file "$HOME_DIR/custom-pl/install.sh" "custom PROMPT_LIBRARY_DIR is cloned"
+
+# --- 11b. custom prompt-library release ---------------------------------------
+make_sandbox
+run_install --prompt-library-ref v2.0.0; rc=$?
+assert_eq 0 "$rc" "custom prompt-library ref exits 0"
+assert_contains "$LOG" "git clone --branch v2.0.0 --single-branch" "clones the requested prompt-library release"
 
 # --- 12. backup of drifted file respects symlinks -----------------------------
 make_sandbox
