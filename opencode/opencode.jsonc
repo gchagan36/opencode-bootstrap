@@ -1,7 +1,8 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  // Use this model by default.
-  "model": "openrouter/auto",
+  // Use this model by default (OpenCode model ref: <provider>/<model-id>;
+  // OpenRouter's auto-router model ID is itself "openrouter/auto").
+  "model": "openrouter/openrouter/auto",
   "permissions": [
     // Ported from ~/.claude/settings.json. Last matching rule wins.
     // Best-effort shell-string matching (not a sandbox): leading wildcards

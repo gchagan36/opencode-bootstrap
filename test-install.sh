@@ -171,6 +171,7 @@ assert_contains "$LOG" "git@example.invalid:prompt-library.git" "clones the conf
 assert_contains "$LOG" "$HOME_DIR/development/prompt-library" "clones into the configured prompt-library directory"
 assert_contains "$SANDBOX/out.log" "opencode CLI:" "reports opencode CLI version"
 assert_contains "$HOME_DIR/.config/opencode/opencode.jsonc" "/mnt/c/Users/gchag/Development/exocortex" "renders the Exocortex path into opencode.jsonc"
+assert_contains "$HOME_DIR/.config/opencode/opencode.jsonc" '"model": "openrouter/openrouter/auto"' "installs the OpenRouter auto-router as the default model"
 assert_contains "$HOME_DIR/.config/opencode/AGENTS.md" "/mnt/c/Users/gchag/Development/exocortex/CLAUDE.md" "renders the Exocortex path into AGENTS.md"
 assert_not_contains "$HOME_DIR/.config/opencode/AGENTS.md" "__EXOCORTEX_PATH__" "installed AGENTS.md has no placeholder"
 assert_contains "$REPO_SRC/opencode/AGENTS.md" "__EXOCORTEX_PATH__" "repo template keeps the placeholder"
