@@ -1,0 +1,30 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  // Use this model by default (OpenCode model ref: <provider>/<model-id>;
+  // OpenRouter's auto-router model ID is itself "openrouter/auto").
+  "model": "openrouter/openrouter/auto",
+  "permissions": [
+    // Ported from ~/.claude/settings.json. Last matching rule wins.
+    // Best-effort shell-string matching (not a sandbox): leading wildcards
+    // cover `git -C repo push`, chained commands, and wrappers.
+    { "action": "shell", "resource": "*git*push*--force*", "effect": "deny" },
+    { "action": "shell", "resource": "*git*push*-f*", "effect": "deny" },
+    { "action": "shell", "resource": "*git*push*-uf*", "effect": "deny" },
+    { "action": "shell", "resource": "*git*push* +*", "effect": "deny" }
+  ],
+  "mcp": {
+    "servers": {
+      "obsidian": {
+        "type": "local",
+        "command": [
+          "npx",
+          "-y",
+          "@bitbonsai/mcpvault@0.20.0",
+          // Exocortex vault path (resolved by install.sh from %USERPROFILE%;
+          // override with EXOCORTEX_PATH).
+          "__EXOCORTEX_PATH__"
+        ]
+      }
+    }
+  }
+}
