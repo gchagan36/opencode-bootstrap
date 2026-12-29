@@ -11,7 +11,9 @@ PROMPT_LIBRARY_REPO="${PROMPT_LIBRARY_REPO:-git@github.com:gchagan36/prompt-libr
 PROMPT_LIBRARY_DIR="${PROMPT_LIBRARY_DIR:-${DEVELOPMENT_DIR}/prompt-library}"
 PROMPT_LIBRARY_REF="${PROMPT_LIBRARY_REF:-v1.0.0}"
 OPENCODE_INSTALL_URL="${OPENCODE_INSTALL_URL:-https://opencode.ai/v2/install}"
+EXOCORTEX_PATH="${EXOCORTEX_PATH:-}"
 DRY_RUN=0
+RENDER_DIR=""
 
 usage() {
     cat <<EOF
@@ -36,6 +38,7 @@ Environment:
   PROMPT_LIBRARY_REPO       prompt-library git URL (default: ${PROMPT_LIBRARY_REPO})
   PROMPT_LIBRARY_REF        release to clone (default: ${PROMPT_LIBRARY_REF})
   OPENCODE_INSTALL_URL      OpenCode installer URL (default: ${OPENCODE_INSTALL_URL})
+  EXOCORTEX_PATH            Exocortex vault path override (default: %USERPROFILE%\\Development\\exocortex via cmd.exe/wslpath)
   XDG_CONFIG_HOME           config base directory (default: ${HOME}/.config)
 EOF
 }
@@ -66,6 +69,36 @@ require_cmd() {
     fi
 }
 
+resolve_exocortex_path() {
+    if [[ -n "${EXOCORTEX_PATH}" ]]; then
+        printf '%s\n' "${EXOCORTEX_PATH}"
+        return 0
+    fi
+    if ! command -v cmd.exe >/dev/null 2>&1 || ! command -v wslpath >/dev/null 2>&1; then
+        echo "ERROR: cannot resolve the Exocortex path (need cmd.exe and wslpath); set EXOCORTEX_PATH." >&2
+        return 1
+    fi
+    local win_profile wsl_profile
+    win_profile="$(cmd.exe /c echo %USERPROFILE% 2>/dev/null | tr -d '\r')"
+    if [[ -z "${win_profile}" || "${win_profile}" == *'%USERPROFILE%'* ]]; then
+        echo "ERROR: could not determine the Windows user profile; set EXOCORTEX_PATH." >&2
+        return 1
+    fi
+    if ! wsl_profile="$(wslpath "${win_profile}" 2>/dev/null)"; then
+        echo "ERROR: wslpath could not convert ${win_profile}; set EXOCORTEX_PATH." >&2
+        return 1
+    fi
+    printf '%s/Development/exocortex\n' "${wsl_profile}"
+}
+
+render_template() { # src out
+    local src="$1" out="$2" escaped
+    escaped="${EXOCORTEX_PATH//\\/\\\\}"
+    escaped="${escaped//&/\\&}"
+    escaped="${escaped//|/\\|}"
+    sed "s|__EXOCORTEX_PATH__|${escaped}|g" "${src}" > "${out}"
+}
+
 install_file() {
     local src="$1" dest="$2"
     if [[ -f "$dest" ]] && cmp -s "$src" "$dest"; then
@@ -87,8 +120,16 @@ install_file() {
     # Stage then rename: replaces symlinks rather than writing through them,
     # and avoids leaving the destination missing if the copy fails.
     local tmp="${dest}.new.$$"
-    cp "$src" "$tmp"
-    mv -f "$tmp" "$dest"
+    if ! cp "$src" "$tmp"; then
+        rm -f "$tmp"
+        echo "ERROR: failed to stage ${dest}" >&2
+        return 1
+    fi
+    if ! mv -f "$tmp" "$dest"; then
+        rm -f "$tmp"
+        echo "ERROR: failed to install ${dest}" >&2
+        return 1
+    fi
     echo "installed ${dest}"
 }
 
@@ -142,17 +183,24 @@ ensure_opencode_cli() {
 
 ensure_prompt_library() {
     if [[ -d "${PROMPT_LIBRARY_DIR}" ]]; then
-        if [[ -f "${PROMPT_LIBRARY_DIR}/install.sh" ]]; then
-            echo "reusing ${PROMPT_LIBRARY_DIR}"
-            local current
-            current="$(git -C "${PROMPT_LIBRARY_DIR}" describe --tags --exact-match 2>/dev/null || true)"
-            if [[ -n "${current}" && "${current}" != "${PROMPT_LIBRARY_REF}" ]]; then
+        if [[ ! -f "${PROMPT_LIBRARY_DIR}/install.sh" ]]; then
+            echo "ERROR: ${PROMPT_LIBRARY_DIR} exists but has no install.sh; refusing to reuse it." >&2
+            return 1
+        fi
+        if ! git -C "${PROMPT_LIBRARY_DIR}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+            echo "ERROR: ${PROMPT_LIBRARY_DIR} is not a git checkout; refusing to reuse it." >&2
+            return 1
+        fi
+        echo "reusing ${PROMPT_LIBRARY_DIR}"
+        local current
+        if current="$(git -C "${PROMPT_LIBRARY_DIR}" describe --tags --exact-match 2>/dev/null)"; then
+            if [[ -n "${PROMPT_LIBRARY_REF}" && "${current}" != "${PROMPT_LIBRARY_REF}" ]]; then
                 echo "WARNING: existing checkout is at ${current}, not requested ${PROMPT_LIBRARY_REF}; reusing as-is." >&2
             fi
-            return 0
+        else
+            echo "WARNING: existing checkout at ${PROMPT_LIBRARY_DIR} has no exact tag; reusing as-is (requested ${PROMPT_LIBRARY_REF:-any})." >&2
         fi
-        echo "ERROR: ${PROMPT_LIBRARY_DIR} exists but has no install.sh; refusing to reuse it." >&2
-        return 1
+        return 0
     fi
     if [[ $DRY_RUN == 1 ]]; then
         echo "would clone ${PROMPT_LIBRARY_REPO} (${PROMPT_LIBRARY_REF}) -> ${PROMPT_LIBRARY_DIR}"
@@ -182,6 +230,10 @@ verify() {
         return 0
     fi
     echo "verifying OpenCode configuration..."
+    if ! command -v jq >/dev/null 2>&1; then
+        echo "  cannot validate API responses (jq not found)" >&2
+        return 1
+    fi
     local failed=0 ep json n
     for ep in "/api/agent" "/api/skill" "/api/command"; do
         local -a args=(api get "${ep}")
@@ -189,15 +241,10 @@ verify() {
             args+=(--param "directory=${REPO_DIR}")
         fi
         if json="$(opencode "${args[@]}" 2>&1)"; then
-            if command -v jq >/dev/null 2>&1; then
-                if n="$(printf '%s' "${json}" | jq -er 'if (.data | type) == "array" then (.data | length) else empty end' 2>/dev/null)"; then
-                    echo "  ${ep}: ${n} loaded"
-                else
-                    echo "  ${ep}: invalid JSON response" >&2
-                    failed=1
-                fi
+            if n="$(printf '%s' "${json}" | jq -er 'if (.data | type) == "array" then (.data | length) else empty end' 2>/dev/null)"; then
+                echo "  ${ep}: ${n} loaded"
             else
-                echo "  ${ep}: cannot validate response (jq not found)" >&2
+                echo "  ${ep}: invalid JSON response" >&2
                 failed=1
             fi
         else
@@ -222,14 +269,21 @@ main() {
         echo "WARNING: npx not found; the obsidian MCP server needs it (install Node.js)" >&2
     fi
 
+    EXOCORTEX_PATH="$(resolve_exocortex_path)"
+
     echo "OpenCode bootstrap"
     echo "  config dir:     ${CONFIG_DIR}"
     echo "  prompt-library: ${PROMPT_LIBRARY_DIR}"
+    echo "  exocortex:      ${EXOCORTEX_PATH}"
 
     ensure_opencode_cli
 
-    install_file "${REPO_DIR}/opencode/opencode.jsonc" "${CONFIG_DIR}/opencode.jsonc"
-    install_file "${REPO_DIR}/opencode/AGENTS.md" "${CONFIG_DIR}/AGENTS.md"
+    RENDER_DIR="$(mktemp -d)"
+    trap 'rm -rf "${RENDER_DIR}"' EXIT
+    render_template "${REPO_DIR}/opencode/opencode.jsonc" "${RENDER_DIR}/opencode.jsonc"
+    render_template "${REPO_DIR}/opencode/AGENTS.md" "${RENDER_DIR}/AGENTS.md"
+    install_file "${RENDER_DIR}/opencode.jsonc" "${CONFIG_DIR}/opencode.jsonc"
+    install_file "${RENDER_DIR}/AGENTS.md" "${CONFIG_DIR}/AGENTS.md"
 
     ensure_prompt_library
     install_prompt_library

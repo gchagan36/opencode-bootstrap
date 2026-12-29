@@ -1,8 +1,8 @@
 # Global memory — Exocortex
 
-I maintain a persistent memory and thinking system called the Exocortex, stored as an Obsidian vault at `/mnt/c/Users/gchag/Development/exocortex`.
+I maintain a persistent memory and thinking system called the Exocortex, stored as an Obsidian vault at `__EXOCORTEX_PATH__`.
 
-The full operating instructions for how you should interact with the vault — search-first behavior, where to save work, frontmatter conventions, update cadence, session summary rules — live at `/mnt/c/Users/gchag/Development/exocortex/CLAUDE.md`. **Read that file at the start of every session before doing substantive work.** It is the source of truth; this file is just a pointer.
+The full operating instructions for how you should interact with the vault — search-first behavior, where to save work, frontmatter conventions, update cadence, session summary rules — live at `__EXOCORTEX_PATH__/CLAUDE.md`. **Read that file at the start of every session before doing substantive work.** It is the source of truth; this file is just a pointer.
 
 The vault is accessible via the MCPVault tools (registered as the `obsidian` MCP server in `opencode.jsonc`). MCPVault talks directly to the filesystem, so the vault is reachable whether or not Obsidian itself is running. Use these tools in any session where memory, context, or prior work is relevant — even when I'm working in an unrelated directory. If we're working on something that touches a project tracked in the Exocortex, search there before I have to remind you.
 

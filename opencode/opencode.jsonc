@@ -19,8 +19,9 @@
           "npx",
           "-y",
           "@bitbonsai/mcpvault@0.20.0",
-          // Exocortex vault path (machine-specific — edit on another machine).
-          "/mnt/c/Users/gchag/Development/exocortex"
+          // Exocortex vault path (resolved by install.sh from %USERPROFILE%;
+          // override with EXOCORTEX_PATH).
+          "__EXOCORTEX_PATH__"
         ]
       }
     }

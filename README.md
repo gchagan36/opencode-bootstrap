@@ -8,10 +8,13 @@ Standard OpenCode configuration for bootstrapping a new machine or resetting
 | Repo file | Installs to | Purpose |
 |---|---|---|
 | `opencode/opencode.jsonc` | `~/.config/opencode/opencode.jsonc` | Default model, obsidian MCP server (pinned mcpvault), force-push deny permissions |
-| `opencode/AGENTS.md` | `~/.config/opencode/AGENTS.md` | Global instructions (tool-neutral port of `claude-bootstrap/claude/CLAUDE.md`) |
+| `opencode/AGENTS.md` | `~/.config/opencode/AGENTS.md` | Global instructions (OpenCode port of `claude-bootstrap/claude/CLAUDE.md`) |
 
-The obsidian MCP vault path in `opencode/opencode.jsonc` is machine-specific;
-edit it on another machine.
+The Exocortex paths in `opencode/opencode.jsonc` and `opencode/AGENTS.md` are
+templates (`__EXOCORTEX_PATH__`). `install.sh` resolves them by asking Windows
+for `%USERPROFILE%` (`cmd.exe /c echo %USERPROFILE%`) and converting it with
+`wslpath`, then appending `/Development/exocortex`. Override with
+`EXOCORTEX_PATH=/path/to/vault` if the vault lives elsewhere.
 
 The installer then ensures `~/development/prompt-library` exists (cloning
 release `v1.0.0` if missing, otherwise reusing the existing checkout as-is) and
@@ -24,8 +27,9 @@ requested ref).
 
 Other environment overrides: `XDG_CONFIG_HOME` (config base),
 `DEVELOPMENT_DIR` (parent of prompt-library), `PROMPT_LIBRARY_DIR` (checkout
-path), `PROMPT_LIBRARY_REPO` (git URL), and `OPENCODE_INSTALL_URL` (installer
-URL). Run `./install.sh --help` for the full list.
+path), `PROMPT_LIBRARY_REPO` (git URL), `OPENCODE_INSTALL_URL` (installer
+URL), and `EXOCORTEX_PATH` (Exocortex vault path). Run `./install.sh --help`
+for the full list.
 
 ## Quickstart
 
@@ -63,12 +67,14 @@ not synchronised automatically.
 ## Verifying
 
 ```bash
-opencode api get "/api/agent?directory=$PWD"
+opencode api get /api/agent --param "directory=$PWD"
 opencode api get /api/skill
 opencode api get /api/command
 ```
 
-`install.sh` runs these at the end and reports what loaded. Verification errors
+Run these from the repository directory (or pass its path as `directory`).
+`install.sh` runs the same calls with `directory` set to the repo directory and
+reports what loaded. Verification errors
 (unreachable API, invalid response, or missing `jq`) make the script exit
 non-zero. Plugin verification reads the log under `XDG_DATA_HOME` (or
 `~/.local/share`).
